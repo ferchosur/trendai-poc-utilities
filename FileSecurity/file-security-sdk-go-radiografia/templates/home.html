@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Radiografía de un upload · File Security SDK (Go)</title>
+{{template "style"}}
+</head><body><main>
+<header><h1>Radiografía de un upload</h1>
+<p class="sub">Trend Vision One File Security · SDK Go {{.SDK}} · región {{.Region}}</p></header>
+
+<section class="card">
+<h2>Subir un archivo</h2>
+<form id="f" method="post" enctype="multipart/form-data">
+  <input type="file" name="file" id="file" required>
+  <fieldset><legend>¿Cómo recibe el servidor el archivo?</legend>
+    <label><input type="radio" name="mode" value="memoria" checked> <b>memoria</b>: se queda en RAM y se escanea desde un buffer</label>
+    <label><input type="radio" name="mode" value="disco"> <b>disco</b>: se guarda en un temporal y se escanea desde el archivo</label>
+    <label><input type="radio" name="mode" value="estandar"> <b>estándar</b>: <code>r.FormFile</code> de Go (si pesa más de 32 MB, Go lo escribe a disco por su cuenta)</label>
+  </fieldset>
+  <label><input type="checkbox" id="pml" checked> Predictive Machine Learning (PML)</label>
+  <div class="row"><button type="submit">Escanear</button>
+  <span id="status" class="muted"></span></div>
+</form>
+<div class="row gen">
+  <span class="muted">Generar en el navegador (no toca tu disco):</span>
+  <button type="button" data-gen="eicar">EICAR (prueba)</button>
+  <button type="button" data-gen="clean">Texto limpio</button>
+  <button type="button" data-gen="1">Aleatorio 1 MiB</button>
+  <button type="button" data-gen="50">Aleatorio 50 MiB</button>
+</div>
+</section>
+
+<section class="card">
+<h2>Escaneos</h2>
+{{if .Scans}}<table><thead><tr><th>Hora</th><th>Archivo</th><th>Modo</th><th>Tamaño</th><th>Veredicto</th><th>Tiempo</th><th>% pedido por la nube</th></tr></thead><tbody>
+{{range .Scans}}<tr><td><a href="/scan/{{.ID}}">{{.StartedAt.Format "15:04:05"}}</a></td><td>{{.FileName}}</td><td>{{.Mode}}</td><td>{{bytes .Size}}</td>
+<td><span class="pill {{.Verdict}}">{{.Verdict}}</span></td><td>{{ms .TotalMs}}</td><td>{{pct .Coverage.Pct}}</td></tr>{{end}}
+</tbody></table>{{else}}<p class="muted">Aún no hay escaneos.</p>{{end}}
+</section>
+</main>
+<script>
+const form = document.getElementById('f'), input = document.getElementById('file'), status = document.getElementById('status');
+form.addEventListener('submit', e => {
+  const mode = form.querySelector('input[name=mode]:checked').value;
+  form.action = `/upload?mode=${mode}&pml=${document.getElementById('pml').checked ? 1 : 0}`;
+  status.textContent = 'Subiendo y escaneando…';
+});
+function setFile(name, blob) {
+  const dt = new DataTransfer(); dt.items.add(new File([blob], name)); input.files = dt.files;
+  status.textContent = `Listo: ${name} (${blob.size.toLocaleString()} bytes). Pulsa Escanear.`;
+}
+document.querySelectorAll('[data-gen]').forEach(b => b.addEventListener('click', () => {
+  const g = b.dataset.gen;
+  // La cadena EICAR se arma en tiempo de ejecución para que este HTML no dispare antivirus.
+  if (g === 'eicar') return setFile('eicar.com', ['X5O!P%@AP[4\\PZX54(P^)7CC)7}$', 'EICAR-STANDARD-ANTIVIRUS', '-TEST-FILE!$H+H*'].join(''));
+  if (g === 'clean') return setFile('contrato-demo.txt', 'Documento de prueba sin contenido malicioso.\n'.repeat(200));
+  const n = Number(g) * 1024 * 1024, buf = new Uint8Array(n);
+  for (let o = 0; o < n; o += 65536) crypto.getRandomValues(buf.subarray(o, Math.min(o + 65536, n)));
+  setFile(`aleatorio-${g}MiB.bin`, buf);
+}));
+</script>
+</body></html>
+{{define "style"}}<style>
+:root{--red:#d71920;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--bg:#f8fafc}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,Segoe UI,sans-serif;color:var(--ink);background:var(--bg)}
+main{max-width:1100px;margin:0 auto;padding:24px}h1{margin:0;font-size:26px}h2{font-size:18px;margin:0 0 12px}
+.sub,.muted{color:var(--muted)}header{border-left:6px solid var(--red);padding-left:14px;margin-bottom:20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:18px}
+fieldset{border:1px solid var(--line);border-radius:8px;margin:12px 0;padding:10px 14px}fieldset label{display:block;margin:4px 0}
+button{background:var(--red);color:#fff;border:0;border-radius:6px;padding:8px 16px;font-weight:600;cursor:pointer}
+.gen button{background:#334155;padding:6px 10px;font-weight:500}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:600}
+.pill{padding:2px 8px;border-radius:10px;font-size:12px;font-weight:700}.limpio{background:#dcfce7;color:#166534}.malicioso{background:#fee2e2;color:#991b1b}.error{background:#fef3c7;color:#92400e}
+code{background:#f1f5f9;padding:1px 4px;border-radius:4px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.kpi{border:1px solid var(--line);border-radius:8px;padding:10px}.kpi b{display:block;font-size:20px}.kpi span{color:var(--muted);font-size:12px}
+.track{position:relative;height:28px;background:#f1f5f9;border-radius:6px;margin:6px 0 2px}.track i{position:absolute;top:0;bottom:0;border-radius:3px}
+.phase{display:grid;grid-template-columns:220px 1fr 90px;gap:10px;align-items:center;font-size:13px}.phase small{color:var(--muted)}
+.bytemap{position:relative;height:46px;background:repeating-linear-gradient(90deg,#f1f5f9 0 10%,#e2e8f0 10% 10.2%);border-radius:6px}.bytemap i{position:absolute;top:4px;bottom:4px;opacity:.85}
+ul.find li{margin:6px 0}pre{white-space:pre-wrap;font-size:12px;background:#0f172a;color:#e2e8f0;padding:12px;border-radius:8px;max-height:360px;overflow:auto}
+</style>{{end}}

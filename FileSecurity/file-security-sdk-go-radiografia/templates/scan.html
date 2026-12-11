@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.FileName}} · Radiografía</title>
+{{template "style"}}
+</head><body><main>
+<header><h1>{{.FileName}} <span class="pill {{.Verdict}}">{{.Verdict}}{{range .Malware}} · {{.}}{{end}}</span></h1>
+<p class="sub">modo <b>{{.Mode}}</b> · PML {{.PML}} · SDK Go {{.SDKVersion}} ({{.GoVersion}}) · endpoint <code>{{.Endpoint}}</code> {{range .EndpointIPs}}<code>{{.}}</code> {{end}}· <a href="/">← volver</a> · <a href="/api/scans/{{.ID}}">JSON</a></p></header>
+{{if .Error}}<section class="card"><b>Error:</b> {{.Error}}</section>{{end}}
+
+<section class="card"><h2>Resumen</h2><div class="kpis">
+<div class="kpi"><b>{{bytes .Size}}</b><span>tamaño del archivo</span></div>
+<div class="kpi"><b>{{ms .TotalMs}}</b><span>tiempo total de la petición</span></div>
+<div class="kpi"><b>{{bytes .HashBytes}}</b><span>leídos localmente para hash</span></div>
+<div class="kpi"><b>{{bytes .Coverage.UniqueBytes}}</b><span>enviados a la nube ({{pct .Coverage.Pct}})</span></div>
+<div class="kpi"><b>{{.Bursts}}</b><span>ráfagas CMD_RETR · {{.ScanReads}} rangos</span></div>
+<div class="kpi"><b>{{bytes .HeapDelta}}</b><span>pico de heap sobre la línea base</span></div>
+<div class="kpi"><b>{{ms .CPUms}}</b><span>CPU del proceso</span></div>
+</div></section>
+
+<section class="card"><h2>Qué pasó</h2><ul class="find">{{range .Findings}}<li>{{.}}</li>{{end}}</ul></section>
+
+<section class="card"><h2>Línea de tiempo en el servidor</h2>
+{{range .Phases}}<div class="phase"><div><b>{{.Label}}</b><br><small>{{.Note}}</small></div>
+<div class="track"><i style="left:{{.Left}}%;width:{{.Width}}%;background:{{.Color}}"></i></div><div>{{ms .Ms}}</div></div>{{end}}
+</section>
+
+<section class="card"><h2>Mapa de bytes: qué partes del archivo pidió el motor</h2>
+<p class="muted">La barra es el archivo completo (0 → {{bytes .Size}}). Cada color es una ráfaga de <code>CMD_RETR</code>. Lo que queda gris nunca salió del servidor.</p>
+<div class="bytemap">{{range .ByteMap}}<i title="{{.Tip}}" style="left:{{.Left}}%;width:{{.Width}}%;background:{{.Color}}"></i>{{end}}</div>
+{{if .BurstRows}}<table><thead><tr><th>Ráfaga</th><th>t (ms)</th><th>Rangos</th><th>Bytes</th><th>Primer rango</th></tr></thead><tbody>
+{{range .BurstRows}}<tr><td>{{.N}}</td><td>{{printf "%.1f" .T}}</td><td>{{.Ranges}}</td><td>{{bytes .Bytes}}</td><td>{{.FirstRange}}</td></tr>{{end}}</tbody></table>{{end}}
+</section>
+
+<section class="card"><h2>Memoria (heap de Go) durante la petición</h2>
+<svg viewBox="0 0 600 170" width="100%" height="200" preserveAspectRatio="none" style="background:#f8fafc;border-radius:6px">
+<polyline points="{{.MemPoints}}" fill="none" stroke="#d71920" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+<p class="muted">Máximo de la escala: {{printf "%.1f" .MemMaxMB}} MiB · línea base {{bytes .MemBaseline}} · pico {{bytes .MemPeak}} · memoria reservada al SO (pico) {{bytes .SysPeak}}</p>
+</section>
+
+<section class="card"><h2>Diagrama de secuencia (generado de esta traza)</h2>
+<pre class="mermaid" style="background:#fff;color:inherit;max-height:none;overflow:visible">{{.Mermaid}}</pre></section>
+
+<section class="card"><h2>Disco</h2>
+{{if .Disk}}<table><thead><tr><th>t (ms)</th><th>Operación</th><th>Ruta</th><th>Nota</th></tr></thead><tbody>
+{{range .Disk}}<tr><td>{{printf "%.1f" .T}}</td><td>{{.Op}}</td><td><code>{{.Path}}</code></td><td>{{.Note}}</td></tr>{{end}}</tbody></table>
+{{else}}<p>Ninguna operación de disco: el archivo nunca se escribió.</p>{{end}}</section>
+
+<section class="card"><h2>Eventos de la app</h2><table><thead><tr><th>t (ms)</th><th>Evento</th><th>Detalle</th></tr></thead><tbody>
+{{range .Events}}<tr><td>{{printf "%.1f" .T}}</td><td>{{.Name}}</td><td>{{range $k, $v := .Detail}}<b>{{$k}}</b>: {{$v}} {{end}}</td></tr>{{end}}</tbody></table></section>
+
+<section class="card"><h2>Log de depuración del SDK (protocolo gRPC)</h2><pre>{{range .SDKLog}}{{printf "%8.1f" .T}} ms  {{.Name}}  {{index .Detail "msg"}}
+{{end}}</pre></section>
+</main>
+<script type="module">
+import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+mermaid.initialize({ startOnLoad: true, theme: 'neutral' });
+</script>
+</body></html>

@@ -1,0 +1,7 @@
+.env
+uploads/
+tmp-uploads/
+traces/
+*.log
+fss-radiografia
+fss-radiografia.exe
