@@ -5,3 +5,4 @@ traces/
 *.log
 fss-radiografia
 fss-radiografia.exe
+webroot/

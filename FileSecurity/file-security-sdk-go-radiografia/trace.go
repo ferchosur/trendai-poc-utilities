@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/metrics"
 	"sort"
 	"strconv"
 	"sync"
@@ -34,6 +35,7 @@ type Read struct {
 type MemSample struct {
 	T         float64 `json:"t"`
 	HeapAlloc uint64  `json:"heapAlloc"`
+	Live      uint64  `json:"live"` // heap retained after the last GC: what the process really needs
 	Sys       uint64  `json:"sys"`
 }
 
@@ -71,6 +73,8 @@ type Trace struct {
 	MemBaseline uint64      `json:"memBaselineHeap"`
 	MemPeak     uint64      `json:"memPeakHeap"`
 	SysPeak     uint64      `json:"memPeakSys"`
+	LiveBase    uint64      `json:"memLiveBaseline"`
+	LivePeak    uint64      `json:"memLivePeak"`
 	Mem         []MemSample `json:"mem"`
 	HashBytes   int64       `json:"hashBytes"`
 	Bursts      int         `json:"bursts"`
@@ -79,6 +83,7 @@ type Trace struct {
 	Malware     []string    `json:"malware"`
 	Response    any         `json:"response"`
 	Error       string      `json:"error,omitempty"`
+	Exposure    *Exposure   `json:"exposure,omitempty"`
 
 	mu       sync.Mutex
 	t0       time.Time
@@ -126,7 +131,8 @@ func startTrace(t *Trace) *Trace {
 	t.t0, t.StartedAt, t.phase, t.cpu0 = time.Now(), time.Now(), "hash", processCPU()
 	t.GoVersion = runtime.Version()
 	t.stop = make(chan struct{})
-	t.MemBaseline = heapNow().HeapAlloc
+	runtime.GC() // clean baseline so garbage from the previous request is not counted
+	t.MemBaseline, t.LiveBase = heapNow().HeapAlloc, liveHeap()
 	t.sample()
 	go func() {
 		tk := time.NewTicker(5 * time.Millisecond)
@@ -148,11 +154,23 @@ func startTrace(t *Trace) *Trace {
 
 func heapNow() runtime.MemStats { var m runtime.MemStats; runtime.ReadMemStats(&m); return m }
 
+func liveHeap() uint64 {
+	s := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(s)
+	if s[0].Value.Kind() == metrics.KindUint64 {
+		return s[0].Value.Uint64()
+	}
+	return 0
+}
+
 func (t *Trace) sample() {
-	m := heapNow()
+	m, live := heapNow(), liveHeap()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.Mem = append(t.Mem, MemSample{T: t.ms(), HeapAlloc: m.HeapAlloc, Sys: m.Sys})
+	t.Mem = append(t.Mem, MemSample{T: t.ms(), HeapAlloc: m.HeapAlloc, Sys: m.Sys, Live: live})
+	if live > t.LivePeak {
+		t.LivePeak = live
+	}
 	if m.HeapAlloc > t.MemPeak {
 		t.MemPeak = m.HeapAlloc
 	}

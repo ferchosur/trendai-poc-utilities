@@ -8,6 +8,7 @@
 //	memoria  - multipart part streamed into a []byte, scanned from RAM (SDK buffer reader)
 //	disco    - multipart part streamed to a temp file, scanned from disk (SDK file reader)
 //	estandar - r.FormFile (net/http default): files > 32 MB are spooled to a temp file by Go itself
+//	inseguro - anti-pattern: saved first into a published webroot with the original name, scanned afterwards
 package main
 
 import (
@@ -55,7 +56,8 @@ func main() {
 	if os.Getenv("V1_API_KEY") == "" || os.Getenv("V1_REGION") == "" {
 		log.Fatal("V1_API_KEY and V1_REGION are required (use -env or environment variables)")
 	}
-	for _, d := range []string{dirs.tmp, dirs.accepted, dirs.traces} {
+	listenAddr = *addr
+	for _, d := range []string{dirs.tmp, dirs.accepted, dirs.traces, webrootDir} {
 		must(os.MkdirAll(d, 0o750))
 	}
 	loadTraces()
@@ -66,6 +68,8 @@ func main() {
 	mux.HandleFunc("GET /scan/{id}", scanPage)
 	mux.HandleFunc("GET /api/scans", apiList)
 	mux.HandleFunc("GET /api/scans/{id}", apiGet)
+	// Published folder for the "inseguro" mode (simulates a web server document root).
+	mux.Handle("GET /webroot/", http.StripPrefix("/webroot/", http.FileServer(http.Dir(webrootDir))))
 	log.Printf("lab listening on http://%s  pid=%d  region=%s  sdk=%s", *addr, os.Getpid(), os.Getenv("V1_REGION"), sdkVersion())
 	log.Fatal(http.ListenAndServe(*addr, mux))
 }
@@ -74,7 +78,7 @@ func upload(w http.ResponseWriter, r *http.Request) {
 	scanMu.Lock()
 	defer scanMu.Unlock()
 	mode := r.URL.Query().Get("mode")
-	if mode != "disco" && mode != "estandar" {
+	if mode != "disco" && mode != "estandar" && mode != "inseguro" {
 		mode = "memoria"
 	}
 	t := startTrace(&Trace{ID: newID(), Mode: mode, PML: r.URL.Query().Get("pml") != "0", Region: os.Getenv("V1_REGION"), SDKVersion: sdkVersion()})
@@ -87,6 +91,9 @@ func upload(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		t.Error, t.Verdict = err.Error(), "error"
+		if t.Exposure != nil && t.Exposure.RemovedByHost {
+			t.Verdict = "bloqueado-host"
+		}
 		t.Mark("error", map[string]any{"message": err.Error()})
 	}
 	finish(t, reader, cleanup)
@@ -138,9 +145,17 @@ func receive(r *http.Request, t *Trace) (amaasclient.AmaasClientReader, func(), 
 		}
 	}
 	t.FileName = safeName(part.FileName())
+	if t.Mode == "inseguro" {
+		return receiveInsecure(part, t)
+	}
 
 	if t.Mode == "memoria" {
 		var buf bytes.Buffer
+		// Reserve the upload size once (Content-Length is a close upper bound) so the buffer
+		// does not grow by doubling: RAM ≈ 1× the file instead of up to ~2.5×.
+		if cl := r.ContentLength; cl > 0 && cl <= maxUpload {
+			buf.Grow(int(cl))
+		}
 		n, err := io.Copy(&buf, part)
 		if err != nil {
 			return nil, noop, err
@@ -230,7 +245,9 @@ func scan(reader amaasclient.AmaasClientReader, t *Trace) error {
 
 // finish stores clean files and drops the rest. The trace is closed and persisted.
 func finish(t *Trace, reader amaasclient.AmaasClientReader, cleanup func()) {
-	if t.Verdict == "limpio" && reader != nil {
+	if t.Mode == "inseguro" {
+		t.Mark("app.after_verdict", map[string]any{"note": "en modo inseguro el archivo ya estaba en su destino final; limpio → se queda publicado, malicioso → se borra"})
+	} else if t.Verdict == "limpio" && reader != nil {
 		dest := filepath.Join(dirs.accepted, t.ID+"-"+t.FileName)
 		if err := copyFromReader(reader, dest); err == nil {
 			t.AddDisk("create+write", dest, "archivo limpio guardado DESPUÉS del veredicto")

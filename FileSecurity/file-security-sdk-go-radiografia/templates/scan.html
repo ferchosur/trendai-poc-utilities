@@ -13,9 +13,19 @@
 <div class="kpi"><b>{{bytes .HashBytes}}</b><span>leídos localmente para hash</span></div>
 <div class="kpi"><b>{{bytes .Coverage.UniqueBytes}}</b><span>enviados a la nube ({{pct .Coverage.Pct}})</span></div>
 <div class="kpi"><b>{{.Bursts}}</b><span>ráfagas CMD_RETR · {{.ScanReads}} rangos</span></div>
-<div class="kpi"><b>{{bytes .HeapDelta}}</b><span>pico de heap sobre la línea base</span></div>
+<div class="kpi"><b>{{bytes .LiveDelta}}</b><span>RAM retenida (heap vivo) sobre la línea base</span></div>
+<div class="kpi"><b>{{bytes .HeapDelta}}</b><span>pico de heap incl. basura aún no recolectada</span></div>
 <div class="kpi"><b>{{ms .CPUms}}</b><span>CPU del proceso</span></div>
 </div></section>
+
+{{with .Exposure}}<section class="card expo"><h2>Exposición (modo inseguro)</h2><div class="kpis">
+<div class="kpi"><b>{{if eq .Status 200}}SÍ · {{.Status}}{{else if .Status}}{{.Status}}{{else}}no{{end}}</b><span>descargable por HTTP antes del veredicto</span></div>
+<div class="kpi"><b>{{ms .ProbedAtMs}}</b><span>momento de la descarga</span></div>
+<div class="kpi"><b>{{if .Permanent}}permanente{{else}}{{ms .WindowMs}}{{end}}</b><span>ventana de exposición</span></div>
+<div class="kpi"><b>{{if .RemovedByHost}}actuó{{else}}no actuó{{end}}</b><span>antimalware del host</span></div>
+</div>
+<p class="muted">URL publicada: <code>{{.URL}}</code> · Content-Type servido: <code>{{.ContentType}}</code> · permisos: <code>{{.FileMode}}</code> · nombre recibido: <code>{{.OriginalName}}</code></p>
+{{if .HostNote}}<p><b>Host:</b> {{.HostNote}}</p>{{end}}</section>{{end}}
 
 <section class="card"><h2>Qué pasó</h2><ul class="find">{{range .Findings}}<li>{{.}}</li>{{end}}</ul></section>
 
@@ -33,8 +43,10 @@
 
 <section class="card"><h2>Memoria (heap de Go) durante la petición</h2>
 <svg viewBox="0 0 600 170" width="100%" height="200" preserveAspectRatio="none" style="background:#f8fafc;border-radius:6px">
-<polyline points="{{.MemPoints}}" fill="none" stroke="#d71920" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
-<p class="muted">Máximo de la escala: {{printf "%.1f" .MemMaxMB}} MiB · línea base {{bytes .MemBaseline}} · pico {{bytes .MemPeak}} · memoria reservada al SO (pico) {{bytes .SysPeak}}</p>
+<polyline points="{{.MemPoints}}" fill="none" stroke="#d71920" stroke-width="2" vector-effect="non-scaling-stroke"/>
+<polyline points="{{.LivePoints}}" fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/></svg>
+<p class="muted"><span style="color:#d71920">━</span> heap asignado (incluye basura) · <span style="color:#2563eb">┅</span> heap vivo tras GC (lo que el proceso realmente retiene)</p>
+<p class="muted">Máximo de la escala: {{printf "%.1f" .MemMaxMB}} MiB · línea base {{bytes .MemBaseline}} · pico {{bytes .MemPeak}} · heap vivo pico {{bytes .LivePeak}} · memoria reservada al SO (pico) {{bytes .SysPeak}}</p>
 </section>
 
 <section class="card"><h2>Diagrama de secuencia (generado de esta traza)</h2>

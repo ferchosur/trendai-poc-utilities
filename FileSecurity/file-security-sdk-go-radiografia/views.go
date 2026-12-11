@@ -69,15 +69,17 @@ type BurstRow struct {
 
 type View struct {
 	*Trace
-	Phases    []Bar
-	ByteMap   []Seg
-	BurstRows []BurstRow
-	MemPoints string
-	MemMaxMB  float64
-	Mermaid   string
-	HeapDelta uint64
-	Findings  []string
-	ScanReads int
+	Phases     []Bar
+	ByteMap    []Seg
+	BurstRows  []BurstRow
+	MemPoints  string
+	LivePoints string
+	LiveDelta  uint64
+	MemMaxMB   float64
+	Mermaid    string
+	HeapDelta  uint64
+	Findings   []string
+	ScanReads  int
 }
 
 var burstColors = []string{"#d71920", "#ff9500", "#2563eb", "#16a34a", "#9333ea", "#0891b2", "#ca8a04", "#db2777"}
@@ -157,9 +159,14 @@ func buildView(t *Trace) View {
 		maxMB = max(maxMB, float64(s.HeapAlloc)/(1<<20))
 	}
 	maxMB = max(maxMB*1.1, 1)
-	pts := make([]string, 0, len(t.Mem))
+	pts, lpts := make([]string, 0, len(t.Mem)), make([]string, 0, len(t.Mem))
 	for _, s := range t.Mem {
 		pts = append(pts, fmt.Sprintf("%.1f,%.1f", 600*s.T/total, 160-160*(float64(s.HeapAlloc)/(1<<20))/maxMB))
+		lpts = append(lpts, fmt.Sprintf("%.1f,%.1f", 600*s.T/total, 160-160*(float64(s.Live)/(1<<20))/maxMB))
+	}
+	v.LivePoints = strings.Join(lpts, " ")
+	if t.LivePeak > t.LiveBase {
+		v.LiveDelta = t.LivePeak - t.LiveBase
 	}
 	v.MemPoints, v.MemMaxMB = strings.Join(pts, " "), maxMB
 	if t.MemPeak > t.MemBaseline {
@@ -178,7 +185,10 @@ func mermaid(t *Trace, bursts []BurstRow) string {
 	w("  autonumber")
 	w("  participant U as Navegador")
 	w("  participant A as App Go (servidor)")
-	if t.Mode != "memoria" {
+	if t.Mode == "inseguro" {
+		w("  participant D as webroot (publicado)")
+		w("  participant X as Cualquiera con la URL")
+	} else if t.Mode != "memoria" {
 		w("  participant D as Disco del servidor")
 	}
 	w("  participant V as File Security (nube)")
@@ -188,6 +198,15 @@ func mermaid(t *Trace, bursts []BurstRow) string {
 		w("  Note over A: []byte en RAM, no toca disco")
 	case "disco":
 		w("  A->>D: escribe temporal (sin escanear)")
+	case "inseguro":
+		w("  A->>D: guarda %s con nombre original (SIN escanear)", t.FileName)
+		if e := t.Exposure; e != nil && e.Status > 0 {
+			w("  X->>D: GET /webroot/%s", t.FileName)
+			w("  D-->>X: %d %s (%s) ANTES del veredicto", e.Status, e.ContentType, human(e.Bytes))
+		}
+		if e := t.Exposure; e != nil && e.RemovedByHost {
+			w("  Note over D: antimalware del host elimina el archivo")
+		}
 	case "estandar":
 		if len(t.Disk) > 0 {
 			w("  A->>D: net/http vuelca a temporal (>32 MB)")
@@ -210,7 +229,13 @@ func mermaid(t *Trace, bursts []BurstRow) string {
 		verdict += ": " + strings.Join(t.Malware, ", ")
 	}
 	w("  V->>A: CMD_QUIT veredicto (%s)", verdict)
-	if t.Verdict == "limpio" {
+	if t.Mode == "inseguro" {
+		if t.Verdict == "limpio" {
+			w("  Note over D: limpio: sigue publicado")
+		} else {
+			w("  A->>D: borra (tarde: ya estuvo expuesto)")
+		}
+	} else if t.Verdict == "limpio" {
 		w("  A->>A: guarda en uploads/")
 	} else {
 		w("  A->>A: descarta (no se guarda)")
@@ -238,7 +263,24 @@ func findings(t *Trace, v View) []string {
 	} else {
 		f = append(f, "El archivo no tocó el disco antes del veredicto.")
 	}
+	if e := t.Exposure; e != nil {
+		if e.Status == 200 {
+			f = append(f, fmt.Sprintf("EXPUESTO: a los %.0f ms, antes de cualquier veredicto, el archivo se descargó por HTTP desde %s (%d, %s, %s). En un servidor que ejecuta scripts (PHP, JSP, ASPX), esa misma petición lo habría ejecutado.", e.ProbedAtMs, e.URL, e.Status, e.ContentType, human(e.Bytes)))
+		}
+		if e.Permanent {
+			f = append(f, fmt.Sprintf("El archivo sigue publicado con su nombre original (permisos %s). Estuvo accesible %.0f ms antes de que existiera un veredicto.", e.FileMode, e.WindowMs))
+		} else if e.WindowMs > 0 {
+			f = append(f, fmt.Sprintf("Ventana de exposición: %.0f ms entre la escritura en el webroot y su eliminación.", e.WindowMs))
+		}
+		if e.RemovedByHost {
+			f = append(f, "Segunda capa: el antimalware del host actuó sobre el archivo ("+e.HostNote+"). Sin esa capa, el diseño inseguro deja el archivo malicioso en disco y publicado durante la ventana.")
+		}
+		if e.OverwroteExist {
+			f = append(f, "Sobrescribió un archivo existente con el mismo nombre: con nombres originales, un usuario puede reemplazar archivos de otros.")
+		}
+		f = append(f, "Con el nombre original sin sanitizar, un nombre como ../../ruta/archivo podría escribir fuera del webroot (path traversal). El lab aplica filepath.Base para no permitirlo en tu equipo.")
+	}
 	f = append(f, "Ningún componente de la app ejecutó, abrió ni descomprimió el archivo: el SDK solo trata bytes (hash y envío de rangos). El análisis ocurre en el motor de Trend.")
-	f = append(f, fmt.Sprintf("Heap de Go: +%s sobre la línea base durante la petición; CPU del proceso: %.1f ms.", human(v.HeapDelta), t.CPUms))
+	f = append(f, fmt.Sprintf("RAM retenida (heap vivo tras GC): +%s sobre la línea base; pico de heap asignado incluyendo basura: +%s; CPU del proceso: %.1f ms.", human(v.LiveDelta), human(v.HeapDelta), t.CPUms))
 	return f
 }
